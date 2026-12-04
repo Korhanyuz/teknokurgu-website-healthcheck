@@ -33,6 +33,64 @@ jobs:
         continue-on-error: true
         run: npm test
 
+      - name: Check public HTTPS certificates
+        id: tls
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import math
+          import os
+          import socket
+          import ssl
+          import time
+          from datetime import datetime, timezone
+
+          hosts = [
+              "teknokurgu.com.tr",
+              "www.teknokurgu.com.tr",
+              "oyun.teknokurgu.com.tr",
+              "rota-test-gps.teknokurgu.com.tr",
+              "rotaportal.com.tr",
+              "admin.rotaportal.com.tr",
+              "rotaportal-test.teknokurgu.com.tr",
+              "fm.teknokurgu.com.tr",
+          ]
+
+          context = ssl.create_default_context()
+          severity = 0
+          rows = []
+
+          for host in hosts:
+              try:
+                  with socket.create_connection((host, 443), timeout=8) as connection:
+                      with context.wrap_socket(connection, server_hostname=host) as tls:
+                          expires = ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"])
+                  remaining = expires - time.time()
+                  warning = remaining <= 14 * 86400
+                  severity = max(severity, int(warning))
+                  date = datetime.fromtimestamp(expires, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                  days_left = math.floor(remaining / 86400)
+                  rows.append(f"{'WARN' if warning else 'OK'} | {host} | {date} | {days_left} full days left")
+              except (OSError, ValueError) as error:
+                  severity = 2
+                  rows.append(f"FAIL | {host} | {' '.join(str(error).splitlines())}")
+
+          status = ("OK", "WARN", "FAILED")[severity]
+          report = "\n".join(rows)
+          print(report)
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"## HTTPS certificates ({status})\n\n<pre>\n", file=summary, end="")
+              print(report, file=summary)
+              print("</pre>", file=summary)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"status={status}\nreport<<TLS_REPORT_END\n{report}\nTLS_REPORT_END", file=output)
+
+          raise SystemExit(1 if severity == 2 else 0)
+          PY
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,7 +111,7 @@ jobs:
           username: ${{ secrets.ZOHO_SMTP_USER }}
           password: ${{ secrets.ZOHO_SMTP_PASSWORD }}
           subject: >-
-            ${{ steps.healthcheck.outcome == 'success' && 'SUCCESS' || 'FAILED' }}
+            ${{ (steps.healthcheck.outcome != 'success' || steps.tls.outcome != 'success') && 'FAILED' || steps.tls.outputs.status == 'WARN' && 'WARNING' || 'SUCCESS' }}
             - Tekno Kurgu Website Health Check
           to: korhan.yuzbasioglu@teknokurgu.com.tr
           from: sendmail@teknokurgu.com.tr
@@ -62,6 +120,9 @@ jobs:
 
             Test result: ${{ steps.healthcheck.outcome }}
 
+            HTTPS certificates: ${{ steps.tls.outputs.status || steps.tls.outcome }}
+            ${{ steps.tls.outputs.report }}
+
             Repository: ${{ github.repository }}
 
             Detailed report:
@@ -69,6 +130,6 @@ jobs:
 
             This report was generated automatically by GitHub Actions.
 
-      - name: Mark workflow as failed if health check failed
-        if: steps.healthcheck.outcome == 'failure'
+      - name: Mark workflow as failed if a check failed
+        if: steps.healthcheck.outcome == 'failure' || steps.tls.outcome == 'failure'
         run: exit 1

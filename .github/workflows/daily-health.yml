@@ -54,7 +54,6 @@ jobs:
               "rotaportal.com.tr",
               "admin.rotaportal.com.tr",
               "rotaportal-test.teknokurgu.com.tr",
-              "fm.teknokurgu.com.tr",
           ]
 
           context = ssl.create_default_context()
